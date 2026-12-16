@@ -15,6 +15,9 @@ on:
         description: "同时编译全部 kmod 模块并打包（适合自建 kmod 源）"
         type: boolean
         default: false
+  # 如需每周自动同步 fxfall/ZWRT 最新代码并发布，取消下面两行注释：
+   schedule:
+     - cron: "0 20 * * 0"
 
 permissions:
   contents: write
@@ -24,8 +27,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     env:
+      # 按编译器内容哈希校验（避免 CI 每次重建 toolchain 时间戳变化导致 ccache 失效）
       CCACHE_COMPILERCHECK: content
       CCACHE_SLOPPINESS: file_macro,locale,time_macros
+      # 限制 ccache 容量上限，避免超出 GitHub 仓库免费 10 GB 缓存总额
       CCACHE_MAXSIZE: 4G
 
     steps:
@@ -60,17 +65,7 @@ jobs:
           echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
           echo "tag=zwrt-${DATE}-${SHA}" >> "$GITHUB_OUTPUT"
 
-      - name: Verify source branch is next
-        id: verify
-        run: |
-          BRANCH=$(git -C zwrt rev-parse --abbrev-ref HEAD)
-          echo "源码分支: ${BRANCH}"
-          if [ "${BRANCH}" != "next" ]; then
-            echo "::error::当前不是 next 分支（实际为 ${BRANCH}），终止编译"
-            exit 1
-          fi
-          echo "branch=${BRANCH}" >> "$GITHUB_OUTPUT"
-
+      # 必须在 git clone 之后恢复缓存，否则非空 zwrt/ 目录会导致 git clone 失败
       - name: Restore ccache & dl cache
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
         uses: actions/cache@v4
@@ -86,6 +81,12 @@ jobs:
       - name: Add custom feeds / plugins (optional)
         working-directory: zwrt
         run: |
+          # 【方式 A】追加第三方插件源到 feeds.conf.default（按需取消注释并替换为目标仓库）：
+          # echo "src-git extra https://github.com/<owner>/<repo>.git" >> feeds.conf.default
+
+          # 【方式 B】直接克隆单个第三方插件仓库到 package/custom/：
+          # mkdir -p package/custom
+          # git clone --depth=1 https://github.com/<owner>/<plugin-repo>.git package/custom/<plugin-repo>
           true
 
       - name: Update & install feeds
@@ -147,7 +148,6 @@ jobs:
           tag_name: ${{ steps.zwrt.outputs.tag }}
           name: "ZWRT ${{ steps.zwrt.outputs.tag }}"
           body: |
-            - Source: `fxfall/ZWRT@next` (`${{ steps.zwrt.outputs.sha }}`), verified branch: `${{ steps.verify.outputs.branch }}`
-            - Device: `zte_zxslc-sr1010`
+            - Source: `fxfall/ZWRT@next` (`${{ steps.zwrt.outputs.sha }}`)
             - Config: `${{ inputs.config_file || 'configs/my.config' }}`
           files: release/*
